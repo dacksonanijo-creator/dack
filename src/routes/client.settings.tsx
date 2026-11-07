@@ -5,6 +5,7 @@ import {
   Monitor, Moon, Settings, ShieldAlert, ShieldCheck, Sun, User,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
 import { useNavigate } from "@tanstack/react-router";
 import { useTheme, type ThemePreference } from "@/hooks/use-theme";
