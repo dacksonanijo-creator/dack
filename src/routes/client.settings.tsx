@@ -1,15 +1,24 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
-  ArrowLeft, BadgeCheck, Bell, Globe2, LogOut, Monitor, Moon, Settings,
-  ShieldAlert, Sun, User,
+  ArrowLeft, BadgeCheck, Bell, Globe2, KeyRound, LoaderCircle, LogOut,
+  Monitor, Moon, Settings, ShieldAlert, ShieldCheck, Sun, User,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
 import { useNavigate } from "@tanstack/react-router";
 import { useTheme, type ThemePreference } from "@/hooks/use-theme";
 import { LanguageSelect } from "@/components/taskora/language-select";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { passwordIsStrong, passwordPolicyRules } from "@/lib/password-policy";
 
 export const Route = createFileRoute("/client/settings")({
   head: () => ({
@@ -43,14 +52,86 @@ function ClientSettingsPage() {
   const navigate = useNavigate();
   const { preference, setPreference } = useTheme();
   const [signingOut, setSigningOut] = useState(false);
+  const [lastSignInAt, setLastSignInAt] = useState<string | null>(null);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [endingOtherSessions, setEndingOtherSessions] = useState(false);
+  const [confirmEndSessions, setConfirmEndSessions] = useState(false);
 
   const displayName = profile.business_name?.trim() || profile.full_name?.trim() || "Cliente";
   const verificationStatus = profile.verification_status ?? "incomplete";
+
+  useEffect(() => {
+    let active = true;
+    void supabase.auth.getUser().then(({ data }) => {
+      if (active) setLastSignInAt(data.user?.last_sign_in_at ?? null);
+    });
+    return () => { active = false; };
+  }, []);
 
   const handleSignOut = async () => {
     setSigningOut(true);
     await signOut();
     navigate({ to: "/login", replace: true });
+  };
+
+  const handlePasswordChange = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!currentPassword) {
+      toast.error("Introduz a palavra-passe atual para confirmar a alteração.");
+      return;
+    }
+    if (!passwordIsStrong(newPassword)) {
+      toast.error("A nova palavra-passe não cumpre os requisitos de segurança.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      toast.error("A confirmação não corresponde à nova palavra-passe.");
+      return;
+    }
+    setChangingPassword(true);
+    const { error } = await supabase.auth.updateUser({
+      password: newPassword,
+      current_password: currentPassword,
+    });
+    setChangingPassword(false);
+    if (error) {
+      toast.error("Não foi possível alterar a palavra-passe. Confirma a atual e tenta novamente.");
+      return;
+    }
+
+    const { error: auditError } = await (supabase as any).rpc("log_security_access_event", {
+      p_event_type: "password_change",
+      p_success: true,
+      p_device: navigator.userAgent,
+      p_browser: navigator.userAgent,
+    });
+    setCurrentPassword("");
+    setNewPassword("");
+    setConfirmPassword("");
+    if (auditError) toast.warning("Palavra-passe alterada, mas não foi possível registar o evento de segurança.");
+    else toast.success("Palavra-passe alterada com sucesso.");
+  };
+
+  const handleEndOtherSessions = async () => {
+    setEndingOtherSessions(true);
+    const { error } = await supabase.auth.signOut({ scope: "others" });
+    setEndingOtherSessions(false);
+    setConfirmEndSessions(false);
+    if (error) {
+      toast.error("Não foi possível terminar as outras sessões. Tenta novamente.");
+      return;
+    }
+    const { error: auditError } = await (supabase as any).rpc("log_security_access_event", {
+      p_event_type: "authentication_change",
+      p_success: true,
+      p_device: navigator.userAgent,
+      p_browser: navigator.userAgent,
+    });
+    if (auditError) toast.warning("As outras sessões foram terminadas, mas não foi possível registar o evento.");
+    else toast.success("As outras sessões foram terminadas. Este dispositivo continua ligado.");
   };
 
   return (
@@ -123,6 +204,61 @@ function ClientSettingsPage() {
       </section>
 
       <section className="rounded-2xl border border-border bg-card p-4 sm:p-5">
+        <div className="flex items-start gap-3">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><ShieldCheck className="h-5 w-5" /></span>
+          <div className="min-w-0 flex-1">
+            <h2 className="font-semibold">Segurança da conta</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Altera a palavra-passe ou termina sessões noutros dispositivos.</p>
+          </div>
+        </div>
+        <div className="mt-4 flex items-start gap-2 rounded-lg bg-muted/40 p-3 text-sm">
+          <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+          <p><span className="text-muted-foreground">Último acesso registado: </span><span className="font-medium">{lastSignInAt ? new Intl.DateTimeFormat("pt-MZ", { dateStyle: "medium", timeStyle: "short" }).format(new Date(lastSignInAt)) : "Não disponível"}</span></p>
+        </div>
+
+        <form className="mt-5 space-y-3" onSubmit={(event) => void handlePasswordChange(event)}>
+          <h3 className="text-sm font-semibold">Alterar palavra-passe</h3>
+          <label className="block text-sm font-medium" htmlFor="current-password">Palavra-passe atual</label>
+          <Input id="current-password" type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required />
+          <label className="block text-sm font-medium" htmlFor="new-password">Nova palavra-passe</label>
+          <Input id="new-password" type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required />
+          <div className="grid gap-1 sm:grid-cols-2" aria-label="Requisitos da nova palavra-passe">
+            {passwordPolicyRules(newPassword).map((rule) => (
+              <p key={rule.key} className={cn("text-xs", rule.valid ? "text-primary" : "text-muted-foreground")}>{rule.valid ? "✓" : "·"} {rule.label}</p>
+            ))}
+          </div>
+          <label className="block text-sm font-medium" htmlFor="confirm-password">Confirmar nova palavra-passe</label>
+          <Input id="confirm-password" type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} required />
+          <Button type="submit" disabled={changingPassword} className="w-full sm:w-auto">
+            {changingPassword ? <><LoaderCircle className="animate-spin" />A atualizar…</> : <><KeyRound />Atualizar palavra-passe</>}
+          </Button>
+        </form>
+
+        <div className="mt-5 border-t border-border pt-4">
+          <h3 className="text-sm font-semibold">Dispositivos ligados</h3>
+          <p className="mt-1 text-sm text-muted-foreground">Termina as sessões noutros dispositivos sem desligar este.</p>
+          <Button type="button" variant="outline" disabled={endingOtherSessions} onClick={() => setConfirmEndSessions(true)} className="mt-3">
+            {endingOtherSessions ? <><LoaderCircle className="animate-spin" />A terminar…</> : <><ShieldAlert />Terminar outras sessões</>}
+          </Button>
+        </div>
+      </section>
+
+      <AlertDialog open={confirmEndSessions} onOpenChange={setConfirmEndSessions}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Terminar outras sessões?</AlertDialogTitle>
+            <AlertDialogDescription>Os outros dispositivos terão de iniciar sessão novamente. Este dispositivo permanece ligado.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={endingOtherSessions}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction disabled={endingOtherSessions} onClick={(event) => { event.preventDefault(); void handleEndOtherSessions(); }}>
+              {endingOtherSessions ? "A terminar…" : "Terminar sessões"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <section className="rounded-2xl border border-border bg-card p-4 sm:p-5">
         <h2 className="font-semibold">Sessão</h2>
         <p className="mt-1 text-sm text-muted-foreground">Termina a sessão neste dispositivo.</p>
         <button
@@ -136,7 +272,7 @@ function ClientSettingsPage() {
         </button>
       </section>
 
-      <p className="text-xs leading-5 text-muted-foreground">Mais definições (2FA, PIN de segurança, preferências de dados) serão adicionadas em etapas posteriores.</p>
+      <p className="text-xs leading-5 text-muted-foreground">A verificação em dois passos ainda não está disponível para contas empresariais.</p>
     </div>
   );
 }
