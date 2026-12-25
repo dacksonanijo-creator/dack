@@ -1,3 +1,12 @@
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+.envrc
+.dev.vars
+.dev.vars.*
+
 # Logs
 logs
 *.log
